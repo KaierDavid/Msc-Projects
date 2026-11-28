@@ -1,0 +1,476 @@
+---
+title: "07Training: Radiative transfer modeeling"
+date: "2026-02-02"
+subtitle: "Student: David Saase"
+output:
+  html_document: default
+  pdf_document:
+    latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+```
+
+
+```{r}
+library (prosail)
+library(parallel)
+library (terra)
+library (randomForest)
+# setwd("~/Studium/Master/03_Semester/Hyperspectral/Exercise/07")  # run scripts from the project folder instead
+```
+
+## PROSAIL
+
+### **Q7.1: What are the default values for N, CHL, CAR, EWT, LMA, LAI and leaf angle distribution?**  
+
+**Answer**:  
+
+```{r}
+?PRO4SAIL
+
+```
+
+| Parameter | Default value |
+|----------|----------|
+| **N**   | 1.5  |
+| **CHL**    | 40 $\mu g\ cm^{-2}$   |
+| **CAR**    | 8  $\mu g\ cm^{-2}$   |
+| **EWT**   | 0.01 $cm$   |
+| **LMA**  | `NULL`  $g\ cm^{-2}$   |
+| **LAI**   | 3  |
+| **Leaf angle distribution** a & b |  60 & `NULL` |
+
+
+
+
+
+```{r}
+wl <- seq(400, 2500, length.out = length(PRO4SAIL(lai=1)$rdot))
+
+lai_values <- 0:7
+colors <- c(8, 1, 2, 3, 4, 5, 6, 3)  
+
+lail <- PRO4SAIL(lai=lai_values[1])
+plot(wl, lail$rdot, ylim=c(0, 0.6), col=colors[1], type="l",
+     xlab="Wavelength / nm", ylab="Reflectance")
+
+for(i in 2:length(lai_values)) {
+  lai_tmp <- PRO4SAIL(lai=lai_values[i])
+  lines(wl, lai_tmp$rdot, col=colors[i])
+}
+
+# Add legend
+legend("topright",                          
+       legend = paste("LAI =", lai_values), 
+       col = colors,                        
+       lty = 1,                             
+       cex = 0.8)                           
+
+```
+
+### **Q7.2: Which parts of the spectrum are changing and which remain stable? Is the relationship between LAI and canopy reflectance strictly linear?**  
+**Answer**:  
+**VIS-Range**: with increasing LAI reflectance drops due to increasing chlrophyll. This does seem to top out and spectras > 3 overlap in this region  
+**Red-Edge & NIR**: All spectras with LAI \ge 1 have a similar slope. But at the beginning of the **NIR-Region** they fan out with the high LAI spectras reflecting the most. at $1000 nm$ all spectras overlap  
+**SWIR**: Reflectance decreases with increasing LAI, propably due to Water-absorption
+
+The relation ship is not linear. Spectras with LAI \ge 3 appear to behave very similar while the differences to the *LAI=2* spectrum is stark. Evenso the distance from *LAI=2* to *LAI=1* is the biggest in most spectrall regions. *LAI=0* does of course behave completly different, as it essentialy is a Soil-spectra rather than a Vegetation-spectra
+
+
+
+
+```{r}
+CHL <- data.frame ('CHL' = seq (0.3, 48, 0.3))
+Cab.specs <- matrix (NA, nrow=nrow (CHL), ncol=2101)
+for (i in 1:nrow (CHL)) {
+  Cab.specs[i,] <- PRO4SAIL (CHL = CHL[i,1])$rdot
+}
+
+wl <- 400:2500
+greencol <- colorRampPalette (c ("orange4", "green", "darkgreen", "black"))
+
+plot (wl, Cab.specs [1,], type="n", ylim=c (0, 0.5), xlab="Wavelength / nm", ylab="Reflectance", main="Chlorophyll µg/cm2")
+for (i in 1:160) {
+  lines (wl, Cab.specs [i,], col=greencol (160)[i])
+}
+legend ("topright", legend=c (1.5, 7.5, 15, 24, 36, 48), lwd=1, col=greencol (160) [c (5, 25, 50, 80, 120, 160)], ncol=6, cex=0.6)
+
+```
+
+Unfortunatley the data.frame approach did not work for me either :(
+
+### **Q7.3: Explain in 2-3 sentences the influence of chlorophyll on canopy reflectance.**
+Chlorophyll concentration effects the VIS range where its pigments absorb light that is used for photosynthesis. This leads to lower reflectance in the blue and red region and green peak, which is typicall for vegetation. So as C a&b concentration increases less light is absorbed. For very low chlorophyll values the spectra looks really of, as the VIS region no longer resembles a vegetation-spectra, while the NIR & SWIR region - uneffected by chlorophyll - still model the vegetation spectra as all the other parameter that influence this region remain at their default values.
+
+
+## Building a lookup table
+
+```{r}
+N <- seq (1.1, 2.3, 0.15)
+CHL <- seq (1, 46, 3)
+CAR <- seq (1, 25, 2)
+BROWN <- seq (0, 1, 1)
+EWT <- seq (0.002, 0.024, 0.002)
+LAI <- seq (0.5, 7, 0.5)
+parameter <- expand.grid (N, CHL, CAR, BROWN, EWT, LAI)
+
+```
+
+### **Q7.4: How many combinations of the six parameters (not including LMA) are possible for the given ranges and intervals?**
+
+Easy to answer with `nrow(parameter)` or - perhaps a bit lengthy - use the mathematical route:
+
+```{r}
+length(N) * length(CHL) * length(CAR) * length(BROWN) * length(EWT) * length(LAI)
+
+
+```
+So in short: **628992** options. A lot...
+
+
+```{r}
+set.seed(123)
+parameter <- parameter [sample (1:nrow (parameter)) [1:20000],]
+```
+
+
+
+```{r}
+LMA <- seq (0.002, 0.018, length.out=20000)
+parameter <- cbind (LMA, parameter)
+colnames (parameter) <- c("LMA", "N", "CHL", "CAR", "BROWN", "EWT", "LAI")
+
+```
+
+
+
+```{r, warning=FALSE, eval=FALSE}
+parameter <- parameter [sample (1:20000),]
+specs <- matrix (NA, nrow=20000, ncol=2101)
+for (i in 1:20000) {
+  specs[i,] <- PRO4SAIL (Input_PROSPECT=parameter[i,], rsoil=SpecSOIL$Dry_Soil)$rdot
+}
+
+```
+
+The code above took for ever on my Laptop. So instead i used the `parallel-library` to compute the lookup table on multiple CPU cores
+
+```{r}
+library(parallel)
+
+parameter <- parameter[sample(1:20000), ]
+
+nrows <- nrow(parameter)
+ncores <- detectCores() - 1
+cl <- makeCluster(ncores)
+clusterEvalQ(cl, library(prosail))  # load PRO4SAIL on all workers
+clusterExport(cl, c("parameter", "SpecSOIL"))  # send data to workers
+
+specs_list <- parLapply(cl, 1:nrows, function(i) {
+  suppressWarnings(
+    PRO4SAIL(Input_PROSPECT = parameter[i, ],
+             rsoil = SpecSOIL$Dry_Soil)$rdot
+  )
+})
+
+stopCluster(cl)  # stop cluster
+
+specs <- do.call(rbind, specs_list)
+
+
+```
+## Image data
+
+
+
+```{r}
+
+
+```
+
+
+
+```{r}
+
+
+```
+
+## Image data
+
+```{r}
+
+hymap <- rast("090812_level1FGMosNorth.img")
+plotRGB(hymap, 23, 13, 8, stretch = "lin")
+plotRGB(hymap, 13, 8, 2, stretch = "lin")
+
+```
+
+### **Q7.5: Why is an accurate atmospheric correction of the image data inevitable if they are analyzed with the PROSAIL model?**  
+**Answer**:  
+PROSAIL simulates surface reflectance under ideal conditions. If the image is not properly atmospherically corrected, the sensor signal still contains atmospheric effects. This makes it inconsistent with the PROSAIL lookup table and can cause wrong retrieval of vegetation traits.
+
+
+## Resampling the spectral library
+
+```{r}
+hymap.wl <- c(0.455400, 0.469400, 0.484300, 0.499100, 0.513800, 0.528800, 
+              0.543600, 0.558400, 0.573100, 0.588100, 0.602900, 0.617600, 
+              0.632000, 0.646500, 0.660900, 0.675500, 0.690000, 0.704500, 
+              0.718900, 0.733200, 0.747600, 0.761800, 0.775900, 0.790100, 
+              0.804600, 0.818800, 0.832900, 0.847100, 0.861100, 0.874700, 
+              0.887800, 0.893000, 0.908500, 0.923900, 0.939400, 0.955200, 
+              0.970400, 0.985800, 1.001400, 1.016600, 1.031800, 1.046900, 
+              1.062000, 1.076600, 1.091300, 1.106200, 1.120800, 1.135300, 
+              1.149700, 1.164100, 1.178600, 1.192800, 1.206900, 1.221000, 
+              1.235100, 1.249200, 1.263100, 1.277000, 1.290700, 1.304300, 
+              1.318300, 1.330100, 1.462600, 1.477100, 1.491100, 1.505000, 
+              1.518800, 1.532600, 1.546300, 1.559800, 1.573200, 1.586400, 
+              1.599500, 1.612700, 1.625900, 1.638900, 1.651700, 1.664400, 
+              1.677100, 1.689600, 1.702100, 1.714600, 1.726900, 1.739300, 
+              1.751500, 1.763600, 1.775600, 1.787600, 1.798100, 2.008300, 
+              2.027500, 2.046700, 2.065500, 2.084100, 2.102500, 2.120900, 
+              2.139000, 2.157000, 2.174700, 2.191700, 2.210300, 2.228100, 
+              2.245600, 2.263400, 2.280400, 2.297400, 2.314400, 2.331400, 
+              2.348300, 2.365000, 2.381500, 2.397700, 2.414100, 2.430300, 
+              2.446500) * 1000
+
+resamp <- function (spec, wl, wl.out) {
+  out <- approx (wl, spec, xout=wl.out)$y
+}
+
+specs <- t (apply (specs, 1, resamp, wl=wl, wl.out=hymap.wl))
+colnames (specs) <- paste0 ("nm", hymap.wl)
+
+```
+
+## Training a regression model for the statistical inversion
+
+```{r}
+LMA <- parameter[,1]
+specs.cal <- specs [1:5000,]
+LMA.cal <- LMA [1:5000]
+specs.val <- specs [5001:20000,]
+LMA.val <- LMA [5001:20000]
+
+
+```
+
+
+
+```{r}
+library(randomForest)
+rfmod <- randomForest (specs.cal, LMA.cal, importance =  T)
+rfmod
+```
+
+
+### **Q7.6: How large is the percentage of variance in the calibration data that could be explained by the random forest model?**  
+**Answer**:  
+The RF model explains 99.19% of the variation in the calibration data.
+
+```{r}
+
+pred <- predict (rfmod, specs.val)
+plot (LMA.val, pred, xlab="Observed / g*cm^-2", ylab="Predicted / g*cm^-2", main="LMA")
+
+r2 <- cor (LMA.val, pred)^2
+r2
+
+```
+
+### **Q7.7: Does the explained variance (= $R2^$ *100) in validation differ from the explained variance in calibration?**  
+**Answer:**  
+The explained variance for validation is 99.18%, only a tiny bit lower than for calibration.
+ 
+
+```{r}
+
+rmse <- sqrt (mean ((LMA.val - pred)^2))
+rmse
+```
+
+### **Q7.8: Build another retrieval model using PLSR. Describe your modeling workflow. Does the model fit differ from the fit gained through RFR? Compare the band importance metrics of the RFR and PLSR. Do they agree on similar spectral bands that are best suited to retrieve LMA from the spectra?**
+
+```{r}
+library(pls)
+
+set.seed(123)
+train_data <- data.frame(LMA = LMA.cal)
+train_data$specs <- specs.cal
+
+pls_mod <- plsr(LMA ~ specs, data = train_data, ncomp = 20,
+                 validation = "CV")
+
+```
+
+
+```{r}
+rmse <- RMSEP(pls_mod, "all")
+rms <- rmse$val[1:2,,-1]
+colnames (rms) <- c(1:ncol (rms))
+rownames (rms) <- c("RMSEcal", "RMSEval")
+
+barplot(rms, beside = TRUE, col = c("red", "blue"), 
+        main = "RMSE Calibration vs Validation", xlab = "# Components")
+legend("topright", legend = c("Cal", "Val"), fill = c("red", "blue"))
+
+```
+
+
+
+```{r}
+
+selectNcomp(pls_mod, method = "onesigma") 
+selectNcomp(pls_mod, method = "randomization")
+```
+
+Both variations of `selectNcomp()` suggest 20 components which is in line with a quick visual examination of the plot above
+
+```{r}
+
+#prediction
+pls_pred <- predict(pls_mod, ncomp = selectNcomp(pls_mod, method = "onesigma"), newdata = specs.val)
+r2_pls <- cor(LMA.val, as.vector(pls_pred))^2
+cat("PLSR R2:", r2_pls)
+```
+
+```{r}
+pred_rf <- predict(rfmod, specs.val)
+r2_rf <- cor(LMA.val, pred_rf)^2
+rmse_rf <- sqrt(mean((LMA.val - pred_rf)^2))
+
+pls_pred <- predict(pls_mod, ncomp = 20, newdata = specs.val)
+r2_pls <- cor(LMA.val, as.vector(pls_pred))^2
+rmse_pls <- sqrt(mean((LMA.val - pls_pred)^2))
+
+data.frame(
+  Model = c("Random Forest", "PLSR"),
+  R2 = c(r2_rf, r2_pls),
+  RMSE = c(rmse_rf, rmse_pls)
+)
+
+```
+
+
+```{r}
+#VIP function for PLSR
+calculate_VIP <- function(object) {
+  
+  W <- object$loadings
+  H <- ncol(W)
+  I <- nrow(W)
+  # Variation explained by each component
+  var_exp <- explvar(object) / 100
+  # Weights
+  weights <- object$loading.weights
+  
+  # Initialize VIP matrix
+  vip <- matrix(0, nrow = I, ncol = H)
+  
+  for (h in 1:H) {
+    # Sum of squares of weights weighted by explained variance
+    ss <- rowSums(matrix(rep(var_exp[1:h], each = I), nrow = I) * weights[, 1:h, drop = FALSE]^2)
+    vip[, h] <- sqrt(I * ss / sum(var_exp[1:h]))
+  }
+  return(vip)
+}
+
+
+pls_vip_all <- calculate_VIP(pls_mod)
+pls_vip <- pls_vip_all[, 20] 
+
+```
+
+
+```{r}
+rf_imp <- importance(rfmod, type = 1)
+
+par(mfrow = c(2, 1), mar = c(4, 4, 2, 1))
+
+# Plot RF Importance
+plot(hymap.wl, rf_imp, type = "l", col = "darkgreen", lwd = 1.5,
+     main = "Random Forest Band Importance (%IncMSE)", 
+     xlab = "Wavelength (nm)", ylab = "Importance")
+grid()
+
+# Plot PLSR VIP
+plot(hymap.wl, pls_vip, type = "l", col = "darkblue", lwd = 1.5,
+     main = "PLSR Variable Importance in Projection (VIP)", 
+     xlab = "Wavelength (nm)", ylab = "VIP Score")
+
+abline(h = 1, col = "red", lty = 2) 
+grid()
+```
+
+
+**Answer to Q7.8:**  
+Both models performed well, PLSR sighltly outperformed RF with a higher explained variance and a lower RMSE. In both RF Forest Band Importance and PLSR Variable Importance in Projection (VIP) the Red-Edge region is shown to be highly important for the respective models. In PLSR parts of the VIS-range and the NIR region are however much more influential on the model than with RF. With RF on the other hand certain wavelengths in the SWIR region had a higher Importance.
+
+
+## Mapping LMA
+
+```{r}
+pixval <- values(hymap) / 10000
+colnames(pixval) <- colnames(specs)
+LMApix <- predict(rfmod, pixval)
+LMAmap <- hymap[[1]]
+values(LMAmap) <- LMApix
+
+
+```
+
+
+```{r}
+daimiel <- vect("Las_Tablas_north.shp")
+daimiel_rast <- rasterize(daimiel, LMAmap)
+LMAmap <- LMAmap * daimiel_rast
+lmacol <- colorRampPalette(c("black", "orange4", "tan", "beige"))
+plot(LMAmap, col=lmacol(100), main="LMA / g*cm^-2")
+
+```
+
+### **Q7.9: Describe the pattern of the LMA distribution in 23 sentences. Can you identify spatial trends across the wetland?**
+
+**Answer**:  
+ LMA / gcm^-2 values show spatial patterns. There is a region to the to the south with very low values, that fans out and connects to another low cluster with low values. This is probably the heart of the wet land where water is abundant and plants tent to produce "cheap" leafs. Channels are clearly visble as straight lines. Some do show  high LMA / gcm^-2 values, as they are probably to broad to be vegetated. others show low values suggesting vegeation.
+ 
+ 
+## Cross-verification of the prediction
+
+**Q7.10: Which species has thus the thickest leaves?**  
+**Answer**:  
+Cladium mariscus
+
+```{r}
+plots <- vect("species.shp")
+plot(LMAmap, col=lmacol(100), main="LMA / g*cm^-2")
+points(plots, col=2, pch=1)
+
+
+lmaplots <- t(zonal(LMAmap, plots, mean))
+literature <- c(0.01340483, 0.006321113, 0.00805153)
+species_names <- c("C. mariscus", "P. australis", "S. maritimus")
+plot(literature, lmaplots, xlim=c(0.002, 0.018), ylim=c(0.002, 0.018), 
+     main="Mapped vs. Literature LMA", xlab="Literature / g*cm^-2", ylab="Mapped / g*cm^-2")
+abline(0, 1, col="red", lty=2) # 1:1 line
+text(literature, lmaplots, species_names, pos=3, cex=0.7)
+
+```
+
+### **Q7.11: Read the paper by Darvishzadeh et al. (2011). They use an alternative inversion approach differing from our statistical solution. How does this approach work?**  
+**Answer**:  
+Darvishzadeh et al. (2011) used a physical model and a look up table to get vegetation parameters. They used field data to limit the possible values and removed bad or noisy bands. Then they took the average of the 10 best matches to get more stable results.
+
+
+
+### **Q7.12: Post your own question for the discussion in Moodle.**  
+**My Question**: 
+the authors state that radiative transfer models can reduce the need for field calibration. However, in this study they still use site-specific field measurements to define the minimum and maximum limits of thelook up table. Does this dependence on local prior information to constrain the solution space weaken the claim that physical models are more transferable than statistical models?
+
+
+
+
+

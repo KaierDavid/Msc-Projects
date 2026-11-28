@@ -1,0 +1,388 @@
+---
+title: "06 Partial Least Squares Regression"
+date: "2026-01-14"
+subtitle: "Student: David Saase"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+```
+
+## Loading and preparing the data
+
+```{r}
+library(terra)
+library(pls)
+
+ # setwd("~/Studium/Master/03_Semester/Hyperspectral/Exercise/06")  # run scripts from the project folder instead
+```
+
+
+```{r}
+# Load data
+enmap <- rast("enmap_ammersee.tif")
+calpoints <- read.table("calpoints.txt", header=TRUE, dec=".")
+valpoints <- read.table("valpoints.txt", header=TRUE, dec=".")
+LAI <- calpoints[,1]
+
+```
+
+
+```{r}
+plotRGB(enmap, 60, 45, 30, stretch="lin")
+points(calpoints[,2:3], cex=LAI/3+0.3, lwd=2)
+
+```
+
+###  **Q6.1: Use your expert knowledge on visual image interpretation. Which vegetation type (deciduous forest, needleleaf forest, grassland) features the highest LAI values?**  
+
+**Answer**:  
+Durring that time of the year (scene dates to the 22nd July of 2006) deciduous forests are at their phonological peak. This can also be seen from the false color composite plot, where [dark red  pixels typically represent needleleaf forest and brighter red pixels represent deciduous forest](https://esthub.maaruum.ee/eng/help/satiladu/nrg-nir-red-green-p37.html). Those brighter red pixels have the higher LAI values in the above plot.
+
+### **Q6.2 (3 pts): PLSR model optimization is known to be affected by a skewed distribution of the response variable. How are the LAI values statistically distributed? Perform a test, visualization or suitable quantification to assess whether you are going to face problems (or have to think about some kind of transformation).**
+
+
+```{r}
+hist(LAI, breaks=30, col="lightgreen", border="white",
+     main="Statistical Distribution of LAI Values",
+     xlab="Leaf Area Index (LAI)", ylab="Frequency")
+abline(v = mean(LAI), col = "red", lwd = 2, lty = 2)
+legend("topright", legend="Mean LAI", col="red", lty=2, lwd=2, bty="n")
+
+
+library(e1071)
+skew <- skewness(LAI)
+skew 
+
+
+```
+**Answwer:**  
+The Histogram and the skewness test suggest that the LAI data is fairly symmetric with a managable right skew. I think no transformation is needed.
+
+```{r}
+wl <- read.table("enmap_wl.txt")[,1]
+
+```
+
+### **Q6.3 (1 pt): Take a look at the wavelength information. Is there anything strange about it (Of course, there is. But what?)**
+
+```{r}
+wl_diff <- diff(wl)
+plot(wl_diff, type = "b", pch = 19, col = "blue",
+     main = "Differences between consecutive wl values",
+     xlab = "Index", ylab = "Difference")
+# Index of largest and smallest difference
+max_diff_idx <- which.max(wl_diff)
+min_diff_idx <- which.min(wl_diff)
+
+cat("Largest jump between bands:", max_diff_idx, "->", max_diff_idx + 1, "with diff =", wl_diff[max_diff_idx], "\n")
+cat("Smallest jump between bands:", min_diff_idx, "->", min_diff_idx + 1, "with diff =", wl_diff[min_diff_idx], "\n")
+
+```
+**Answer:**  
+The bands are not spaced evenly. The difference between band 89 and band 90 is -89.46 nm. so there are some bad bands in the data that should be removed. Also for further analysis it might be handy to resample the data to be evenly spaced
+
+## Extracting the calibration spectra
+
+```{r}
+names(enmap) <- paste0("nm", wl)
+calref <- terra::extract(enmap, calpoints[, 2:3], ID=FALSE) 
+
+```
+
+
+```{r}
+gc <- colorRampPalette(c("#784421", "#00FF00", "#008000"))
+plot(wl[-c(90:99)], calref[1, -c(90:99)]/100, type="l", ylim=c(0, 50), 
+     col=gc(10)[round(LAI[1])+1], xlab="Wavelength / nm", ylab="Reflectance / %")
+for (i in 2:65) {
+  lines(wl[-c(90:99)], calref[i, -c(90:99)]/100, col=gc(10)[round(LAI[i])+1])
+}
+legend ("topright", legend=0:9, col=gc(10), lty=1, lwd=2)
+
+```
+
+**Answer**: 
+Very low LAI pixels do not show any chlorophyll absorption pattern in the VIS region. low to medium LAI points do not have a very steep red-edge. The spectras fan out in the SWIR region, with low-LAI values having the highest reflectance. 
+
+## Building a first PLSR model
+
+```{r}
+caldat <- data.frame(LAI, calref)
+plsmod <- plsr(LAI ~ ., data = caldat, val = "CV", jackknife = T, scale = T)
+```
+
+### **Q6.5 (1 pt): Which crossvalidation methods are available for plsr() or the plsr implementation you are using?** 
+```{r}
+?plsr
+
+```
+
+From the documentation:  
+"*If validation = "CV", cross-validation is performed. The number and type of cross-validation segments are specified with the arguments segments and segment.type. See mvrCv for details. If validation = "LOO", leave-one-out cross-validation is performed. It is an error to specify the segments when validation = "LOO" is specified.*"  
+So CV and LOO which can be done seriall or paralell
+
+
+### **Q6.6 (1 pt): What happens if we refrain from standardizing the bands? Which bands would automatically get a higher importance in the model?**  
+**Answer*: Without scaking the bands with the highest reflectance values would be viewd as more important. In our case this would be the NIR bands.
+
+```{r}
+rmse <- RMSEP(plsmod, "all")
+rms <- rmse$val[1:2,,-1]
+colnames (rms) <- c(1:ncol (rms))
+rownames (rms) <- c("RMSEcal", "RMSEval")
+
+
+barplot(rms[2,1:20], space=0, col=4, ylim=c (0, max (rms[2,])), las=2,
+        cex.names=0.6, xlab="# latent vectors", ylab="RMSE")
+barplot(rms[1,1:20], space=0, col=2, add=T, axes=F, axisnames=F)
+legend ("topright", legend=c ("cal", "val"), pch=15, col=c ('#FF0000',
+        '#0000FF'), bty="n", horiz=T)
+
+```
+
+### **Q6.7 (2 pts): Why is the RMSE in calibration (displayed in red) decreasing monotonically while the RMSE in validation (blue) shows a more complex behavior? Which number of LVs leads to the smallest RMSE in crossvalidation?**  
+**Answer**:  
+cal RMSE always decreases because adding more latent vectors makes the model fit better to tthe cal data. val RMSE is not monotonic because at first more information is added but at some point  thee model starts to over fit. From the plot I would chose lv 8 or 9. Because both `selectNcomp` methods from the `pls` package suggest 8 LVs, I will go with 8.
+
+```{r}
+selectNcomp(plsmod, method = "onesigma")
+selectNcomp(plsmod, method = "randomization")
+```
+
+
+```{r}
+
+nlv <- 8
+
+fit.val <- plsmod$validation$pred[,,nlv]
+fit.cal <-plsmod$fitted.values[,,nlv]
+plot(LAI, fit.val, xlab="observed", ylab="predicted", pch=19,
+        col='#0000FF', main="predicted vs. observed")
+pred.obs.val <- lm(fit.val~LAI)
+abline(pred.obs.val, col='#0000FF')
+points(LAI, fit.cal, pch=19, col='#FF0000')
+
+pred.obs.cal <- lm(fit.cal~LAI)
+abline (pred.obs.cal, col='#FF0000')
+
+leg <- paste(c ("RMSEcal", "RMSEval", "R2val", "R2cal"), '=',
+            c(round(rms[, nlv], 3), round(summary(pred.obs.val)$r.squared, 2),
+                  round (summary(pred.obs.cal)$r.squared, 2)))
+legend ("bottomright", legend=leg, text.col=c ('#0000FF', '#FF0000', '#0000FF',
+'#FF0000'), bty="n")
+
+```
+
+
+```{r}
+reg.coef <- coef(plsmod, ncomp=nlv)
+p <- 0.05  ## define the threshold for the level of significance; adjust, if necessary
+
+jt <- suppressWarnings(jack.test (plsmod, ncomp=nlv))$pvalues
+sig <- jt < p
+
+
+plot (wl, reg.coef, type="h",xlab="Wavelength / nm", ylab="Coefficient")
+points (wl, reg.coef, pch=c (1, 19)[sig+1])
+legend ("topleft", legend=paste0 (c ('p<', 'p>='), p), pch=c (19, 1), bty="n")
+
+```
+
+### **Q6.8 (2 pts): Which spectral bands feature a high influence (i.e., a high absolute value of the regression coefficient)? Is this selection in line with your visual interpretation of the spectra?**  
+**Answer**:  
+The bands around the green part of the spectra are stable across the jack knifing and have a relatively high coefficient values. Probably because bare soil pixels with a low LAI have low reflectance values for this part of the spectra. The red-edge does show high peak for the coefficients, however these are not very stable. One thing i did not find very influencial in the visual interpretation is the NIR-section of the spectra. But it shows positive and negative peaks from circa 1100 nm to 1400 nm that remain mostly statistical signifcant at p<0.05.
+Only small parts of the SWIR-spectra are stable across the jack knifing and the for far SWIR bands where I thought the spectras fan out and sort by LAI rather well, shows no pattern and is not stable at all across the jack knifing.
+
+
+## Optimizing the model through backwardselection of spectral bands
+
+```{r}
+wl2 <- wl[sig]  
+enmap2 <- subset(enmap, (1:244)[sig == F])  
+calref2 <- terra::extract(enmap2, calpoints[, 2:3], ID = F)  
+caldat2 <- data.frame(LAI, calref2)
+
+```
+
+
+```{r}
+plsmod2 <- plsr(LAI ~ ., data = caldat2, validation = "CV", jackknife = TRUE, scale = TRUE)
+
+
+rmse2 <- RMSEP(plsmod2, "all")
+rms2 <- rmse2$val[1:2, , -1]
+
+colnames(rms2) <- 1:ncol(rms2)
+rownames(rms2) <- c("RMSEcal", "RMSEval")
+
+barplot(rms2[2, 1:20], space = 0, col = '#0000FF', ylim = c(0, max(rms2[2, ])),
+        las = 2, cex.names = 0.6, xlab = "# latent vectors", ylab = "RMSE")
+barplot(rms2[1, 1:20], space = 0, col = '#FF0000', add = TRUE, axes = FALSE, axisnames = FALSE)
+legend("topright", legend = c("cal", "val"), pch = 15, col = c('#FF0000', '#0000FF'),
+       bty = "n", horiz = TRUE)
+```
+
+
+```{r}
+
+nlv <- 5  # Change this if not appropriate
+
+fit.val2 <- plsmod2$validation$pred[,,nlv]
+fit.cal2 <- plsmod2$fitted.values[,,nlv]
+
+plot(LAI, fit.val2, xlab = "observed", ylab = "predicted", pch = 19,
+     col = '#0000FF', main = "predicted vs. observed")
+pred.obs.val <- lm(fit.val2 ~ LAI)
+abline(pred.obs.val, col = '#0000FF')
+points(LAI, fit.cal2, pch = 19, col = '#FF0000')
+pred.obs.cal <- lm(fit.cal2 ~ LAI)
+abline(pred.obs.cal, col = '#FF0000')
+
+leg <- paste(c("RMSEcal", "RMSEval", "R2val", "R2cal"), '=',
+             c(round(rms2[, nlv], 3),
+               round(summary(pred.obs.val)$r.squared, 2),
+               round(summary(pred.obs.cal)$r.squared, 2)))
+legend("bottomright", legend = leg, text.col=c ('#0000FF', '#FF0000', '#0000FF',
+'#FF0000'), bty="n")
+```
+
+### **Q6.9 (1 pt): Compare the model fit to the results of the first model. How did RMSE and R2 change?**
+
+**answer**:  
+
+| Model    | Optimal LV (nlv) | RMSEcal | RMSEval | R²cal | R²val |
+|----------|-----------------|---------|---------|-------|-------|
+| plsmod   | 8               | 0.734   | 1.234   | 0.92  | 0.79  |
+| plsmod2  | 5               | 1.347   | 1.478   | 0.73  | 0.68  |
+
+the original model outperformed the slimmer model 2 in every metric.
+
+```{r}
+selectNcomp(plsmod2, method = "onesigma")
+selectNcomp(plsmod2, method = "randomization")
+
+```
+## Mapping the LAI distribution
+
+```{r}
+
+pixval <- values(enmap)
+
+mapvalues <- predict(plsmod, pixval, ncomp = nlv)
+
+map <- subset(enmap, 1) 
+values(map) <- mapvalues  
+
+cl <- colorRampPalette(c("#F4EED7", "#00FF00", "#008000", "#000000"))
+
+plot(map, col = cl(255), axes = FALSE, main = "Predicted LAI")
+```
+
+
+```{r}
+ndvi <- (enmap[[65]] - enmap[[47]]) / (enmap[[65]] + enmap[[47]])
+plot(ndvi, axes = FALSE, main = "NDVI")
+```
+
+
+```{r}
+
+ndvi.mask <- classify(ndvi, matrix(c(-Inf, 0, NA,
+                                     0, Inf, 1), 
+                                   nrow = 2, ncol = 3, byrow = TRUE))
+
+
+map2 <- map * ndvi.mask
+
+plot(map2, col = cl(255), axes = FALSE, main = "LAI after NDVI Masking")
+
+
+```
+
+
+```{r}
+lai_min <- min(calpoints[,1])
+lai_max <- max(calpoints[,1])
+map2 <- classify(map2, matrix(c(-Inf, lai_min, NA,
+                                lai_max, Inf, NA), 
+                              nrow = 2, ncol = 3, byrow = TRUE))
+
+plot(map2, col = cl(255), axes = FALSE, main = "Final LAI Map (Masked & Clipped)")
+
+```
+
+## Accuracy assessment
+
+```{r}
+predval_df <- terra::extract(map, valpoints[, 2:3], ID = FALSE)
+predval <- as.numeric(predval_df[,1])
+
+
+par(pin = c(3, 3))
+
+plot(valpoints[,1], predval, xlim = c(0, 9), ylim = c(0, 9),
+     xlab = "Observed LAI", ylab = "Predicted LAI", main = "Observed vs Predicted LAI")
+     
+abline(0, 1, col = "gray")
+
+vm <- lm(predval ~ valpoints[,1])
+abline(vm, lty = 2, col = "blue")
+
+r2_val <- summary(vm)$r.squared
+text(x = 0, y = 8, labels = paste0("R2val = ", round(r2_val, 2)), pos = 4)
+
+rmse <- sqrt(mean((predval - valpoints[,1])^2))
+text(x = 0, y = 7, labels = paste0("RMSE = ", round(rmse, 2)), pos = 4)
+```
+
+
+### **Q6.10 (1 pts): Compare the R2 and RMSE of the independent validation to the reuslts of the crossvalidation. Do they differ? If yes, can you guess why?**  
+**Answer**: 
+The $R^2$ and RMSE are worse on new data because the PLSR model is overfitted to the small calibration set. CV only tests on similar data, so it looks better than reality. When the model is applied to the unseen data  error increases and $R^2$ drops. These metrics are however only slightly worse.
+
+
+
+### **Q6.11 (3 pts): Search the web for the 'ratio of performance to deviation (RPD)', a measure to interpret the prediction ability of a model. Calculate the RPD for our second model. How do you judge the prediction ability of your LAI model?**
+ **Answer**:  
+
+I foundan R RPD implimentqtion in the [yardstick-package](https://yardstick.tidymodels.org/reference/rpd.html). In the documentation of the function they refer to two papers for RPD: [Near-Infrared Reflectance Spectroscopy–Principal Components Regression Analyses of Soil Properties by Chang et al. (2001)](https://doi.org/10.2136%2Fsssaj2001.652480x) and [Critical review of chemometric indicators commonly used for assessing the quality of the prediction of soil attributes by NIR spectroscopy" by Bellon-Maurel et al. (2010)](https://doi.org/10.1016/j.trac.2010.05.006).
+The equation for RPD is:
+
+\[
+\text{RPD} = \frac{\text{Standard deviation of observed values}}{\text{RMSE of predictions}}
+\]
+
+So RPD results can be interpreted as followed:  
+- **High RPD** → model predicts well relative to the variability of the data.  
+- **Low RPD** → predictions are poor compared to data variability.
+
+Chang et al. propose the following interpretation:  
+- **Excellent models:** RPD > 2  
+- **Fair models:** 1.4 < RPD ≤ 2  
+- **Non-reliable models:** RPD < 1.4 
+
+```{r}
+#install.packages("yardstick")
+library(yardstick)
+df_val <- data.frame(
+  truth = valpoints[,1],
+  estimate = predval
+)
+
+rpd(df_val, truth = truth, estimate = estimate)
+
+```
+
+
+With `RPD = 1.84` this would place our model in the higher *"fair"* category.
+
+
+### **Discussion question**:  
+How could the time difference between field sampling and satellite overpasses affect the interpretation of SOC predictions derived from hyperspectral data?
+

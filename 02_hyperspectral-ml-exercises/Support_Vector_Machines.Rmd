@@ -1,0 +1,482 @@
+---
+title: "Support_Vector_Machines"
+date: "2025-12-03"
+subtitle: "Student: David Saase"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+# setwd("~/Studium/Master/03_Semester/Hyperspectral/Exercise/03")  # run scripts from the project folder instead
+library (terra)
+library (randomForest)
+library (e1071)
+```
+
+
+Read in image from data folder and plot it
+
+```{r}
+rosis <- rast("data/rosis_pavia.tif")
+plotRGB (rosis, 43, 30, 15, stretch="lin") ## real color
+```
+
+#### **Q4.1 (1 pt): Which band combination is suitable for a false color NIR/R/G composite? Remember that ROSIS is a halfrange sensor.**  
+
+**Answer**: Here I use the same bands we used in the RGB plot to represent the Green and Red part of the spectrum and the last band to represent NIR:
+```{r}
+plotRGB(rosis, 102, 43, 30, stretch="lin")
+
+
+```
+
+ 
+ Next I read in the shape files:
+
+```{r}
+cal <- vect("data/rosis_calpoints.shp")
+val <- vect("data/rosis_valpoints.shp")
+cl <- c("#0000FF", "#007000", "#00FF00", "#AA0000", "#602000", "#000000","#AAAAAA","#FF0000", "#AA00AA")
+
+plotRGB (rosis, 43, 30, 15, stretch="lin") ## real color
+points(cal, pch=19, cex=0.5, col=rep (cl, each=50))
+```
+#### **Q4.2 (1 pt): Do your recognise additional land cover types that are not represented by the calibration points?**
+
+**Answer**: The scene featuresd a train train track running through the picture and a pool at the top. Under the river right in the middle of the scwene there is also some red features looking like a running track and basketball court. None of these land cover types are represented by the landcover classes
+
+
+
+## Preparing the classification
+
+next I extract the the spectral information from the reference points, as shown in the Assignment code:
+```{r}
+calref <- extract(rosis, cal, ID=F)
+calclass <- as.factor (cal$class)
+class.names <- c("water", "trees", "meadow", "brick", "soil", "asphalt",
+"bitumen", "tiles", "shadow")
+```
+
+
+## Visualization of the spectra
+
+```{r}
+classmean <- classsd <- matrix(0, 9, 102) ## create two empty matrices for mean
+                                          ## and sd
+rownames(classmean) <-rownames(classsd) <class.names ## label the rows
+sel <- matrix(1:450, 9, 50, byrow=T) ## create an auxiliary matrix that
+                                    ## describes which spectra belong to which class
+```
+
+set up for-loop:
+
+```{r}
+## Compute mean and SD per class
+for (i in 1:9) {  
+  # Mean spectrum
+  classmean[i, ] <- apply(calref[sel[i, ], ], 2, mean) / 100
+  
+  # Standard deviation spectrum
+  classsd[i, ]   <- apply(calref[sel[i, ], ], 2, sd) / 100
+}
+
+
+
+## Create empty plot
+plot(classmean[1, ],
+     type = "n",
+     xlab = "Band #",
+     ylab = "Reflectance / %",
+     ylim = c(0, 60))
+
+## Add polygons and mean lines for each class
+for (i in 1:9) {
+  polygon(
+    c(1:102, 102:1),
+    c(classmean[i, ] - classsd[i, ],
+      (classmean[i, ] + classsd[i, ])[102:1]),
+    col = cl[i],
+    density = 20 + i,
+    border = NA,
+    lwd = 0.5
+  )
+  
+  # Add mean line
+  lines(classmean[i, ], col = cl[i], lwd = 2)
+}
+
+## Add legend
+legend("topleft",
+       legend = class.names,
+       col = cl,
+       lwd = 2,
+       ncol = 2)
+
+```
+
+#### **Q4.3 (1 pts): Describe which classes are spectrally distinct. Which classes show some overlap with other classes and are thus likely to be confused in the classification?**  
+
+**Answer**: 
+
+i created another plot to look at each spectra individuall:
+
+ 
+```{r}
+par(mfrow = c(3, 3), mar = c(4, 4, 2, 1))
+
+for (i in 1:9) {
+  plot(classmean[i, ],
+       type = "n",
+       xlab = "Band #",
+       ylab = "Reflectance / %",
+       ylim = c(0, 60),
+       main = class.names[i])
+  
+  polygon(
+    c(1:102, 102:1),
+    c(classmean[i, ] - classsd[i, ],
+      (classmean[i, ] + classsd[i, ])[102:1]),
+    col = cl[i],
+    border = NA
+  )
+  
+  lines(classmean[i, ], col = cl[i], lwd = 2)
+  
+  legend("topright",
+         legend = class.names[i],
+         col = cl[i],
+         lwd = 2,
+         cex = 0.8)
+}
+
+par(mfrow = c(1, 1))
+
+
+```
+
+- Trees and meadow both have a typical vegetation-spectrum.
+- Brick and Tiles are very similar in the higher wavelengths, while brick and bitumen behave similar in the lower part of the spectrum
+- bitumen and asphalt are similar
+- shadow and water both feature low reflectance with water on average reflecting slightly more in the blue and green part.
+
+
+## Grid search for the SVM parameterization  
+
+#### **Q4.4 (1 pts): We test eleven $C$ values ($2^-5, 2^-3, \dots, 2^{15}$) and ten $\gamma$ values ($2^{-15}, 2^{-13}, \dots, 2^3$) in the grid search. Considering the tenfold crossvalidation, how many individual SVM models must your poor computer run in total?**  
+
+**Answer**  
+$$ 11 * 10 *10 = 1100 Calculations $$
+
+
+
+
+```{r}
+## dfine list of parameter values to be tested
+ccoef <- 2^seq(-5, 15, 2)  ## list of C values
+gcoef <- 2^seq(-15, 3, 2) ## list of γ values
+
+##create empty matrix to store the model results
+gsfit <- matrix(0, 11, 10)
+
+##two nested loops to pass every possible parameter combination to an SVM
+for (i in 1:11){ ## for every C value
+  for (j in 1:10){ ## and every γ value
+    svmrun <- svm(calref, calclass, type = "C-classification",
+                  cross = 10,
+                  gamma = gcoef[j], cost = ccoef[i]) ## run a SVM with tenfold CV
+    
+    cfm <- table(calclass, predict(svmrun)) ## build the confusion matrix
+    gsfit[i, j] <- sum(diag(cfm)) / sum(cfm) ## write the OAC to gsfit
+  }
+}
+```
+
+Plotting selected parameter selection: 
+```{r}
+
+gsres <- rast(gsfit[11:1, ], extent = ext(-16, 4, -6, 16))
+
+par(pin = c(2.5, 2.75))
+
+# Plot base raster
+plot(gsres, 
+     col = gray.colors(255, start = 0, end = 0.9, gamma = 1), 
+     xlab = "gamma = 2^", 
+     ylab = "C = 2^",
+     las = 2, 
+     main = expression(paste("OACcal")),
+     xlim = c(-16, 4), 
+     ylim = c(-6, 16))
+
+
+xy <- terra::xyFromCell(gsres, 1:ncell(gsres))
+vals <- values(gsres)
+labels <- round(vals, 3)
+text(xy[,1], xy[,2], labels, cex = 0.6, col = "black")
+
+
+```
+
+#### **Q4.5 (2 pts): How do γ and C affect the model accuracy? Which $gamma$ and $C$ yields the best model fit?**  
+
+*Answer** accuracy improved as both parameters increase. Bottom-left corner with low $C$ and low $gamma$ is dark. --> poor accuracy (underfitting)
+Plot gets lighter as you move to the top right.
+In order to avoid overfitting I would try to keep both $C$ and $$gamma$$ as low as possible. So I opt for the following values:
+
+$$gamma = 2^-5$$
+$$C = 2^7$$
+
+
+
+```{r}
+set.seed(123)
+tunemodel <- tune(
+  svm,
+  train.x = calref,
+  train.y = calclass,
+  type = "C-classification",
+  kernel = "radial"
+)
+
+tune.gamma <- tunemodel$best.model$gamma
+tune.cost  <- tunemodel$best.model$cost
+print(tune.gamma)
+print(tune.cost)
+print(1 - tunemodel$best.performance)
+
+plot(gsres, 
+     col = gray.colors(255, start = 0, end = 0.9, gamma = 1), 
+     xlab = "gamma = 2^", 
+     ylab = "C = 2^",
+     las = 2, 
+     main = expression(paste("OACcal")),
+     xlim = c(-16, 4), 
+     ylim = c(-6, 16))
+
+xy <- terra::xyFromCell(gsres, 1:ncell(gsres))
+vals <- values(gsres)
+labels <- round(vals, 3)
+text(xy[,1], xy[,2], labels, cex = 0.6, col = "black")
+abline(v = log2(tune.gamma), col = "#FF0000", lty = 2)  ## add to the plots
+abline(h = log2(tune.cost),  col = "#FF0000", lty = 2)
+
+```
+#### **Q4.6 (2 pts): How do the tuned γ and C differ from the outcome of your own grid search? Which overall accuracy do they yield?**  
+
+The automoated tuning resulted in a $gamma$ value of ~0.0098 and a $C$ value of 1. this resulted in an accuracy of 0.911 (these values change when run again). Both parameter are chosen lower than what i manually selected. Especially the Control-Paramter is a lot lower. The accuracy did decrease by 9% compared to my manual selected Model parameters
+
+
+
+
+## Building the final SVM model
+```{r}
+set.seed(123) #for reproducebility
+svmmodel <- svm(
+  calref, calclass, type = "C-classification",
+  cross = 10,
+  gamma = 2^-5,
+  cost = 2^7
+)
+
+map <- predict(rosis, svmmodel)
+
+clgrad <- colorRampPalette(
+  c("#0000FF", "#007000", "#00FF00", "#AA0000",
+    "#602000", "#000000", "#AAAAAA", "#FF0000", "#AA00AA")
+)
+
+plot(map, col = clgrad(9), legend = FALSE, axes = FALSE)
+
+add_legend("topleft", legend = class.names, pch = 22, pt.bg = cl, cex = 0.7)
+
+cfm.val <- table(
+  val$class,
+  t(extract(map, val, ID = FALSE))
+)
+
+rownames(cfm.val) <- colnames(cfm.val) <- class.names
+
+cfm.val
+
+oac <- round(sum(diag(cfm.val)) / sum(cfm.val), 3)
+oac
+
+users.acc <- round(diag(cfm.val) / apply(cfm.val, 1, sum), 2)
+users.acc
+
+producers.acc <- round(diag(cfm.val) / apply(cfm.val, 2, sum), 2)
+producers.acc
+
+```
+#### **Q4.7 (1 pts): Which classes show the lowest accuracies? Does this meet your expectations based on Q4.3?**  
+Bitumen shows the lowest user's accuracy with 82%. User's accuracy for all other classes is 90% or above.
+Producers accuracy is lowest for Brick with 87%, followed by Soil and Bitumen with 89%.  
+For Bitumen only 41 of the 50 reference pixels were classified correctly. Most of the missclassfied pixels were mistaken for Brick, while many asphalt pixxels were mistaken for bitumen. This all is very much inline with my expectations from Q4.3. However I was suprised to see how well Tiles performed.  
+
+
+## Comparison to randomForest    
+**Q4.8 (3 pts): Build a random forest classification model for the Pavia data and perform an accuracy assessment as for the SVM model above. Provide the code for this operation.**  
+
+
+i want this to be a fair fight so I will also run a grid search to find the best RF parameterization:  
+
+```{r}
+set.seed(123)
+
+mtry.grid  <- c(5, 10, 20, 30, 40)
+ntree.grid <- c(200, 500, 800)
+
+results <- expand.grid(mtry = mtry.grid, ntree = ntree.grid)
+results$cv_error <- NA
+
+folds <- sample(rep(1:10, length.out = nrow(calref)))
+
+for (i in 1:nrow(results)) {
+  
+  mtry_i  <- results$mtry[i]
+  ntree_i <- results$ntree[i]
+  fold_err <- c()
+  
+  for (k in 1:10) {
+    train_idx <- which(folds != k)
+    test_idx  <- which(folds == k)
+
+    rf_k <- randomForest(
+      x = calref[train_idx, ],
+      y = calclass[train_idx],
+      mtry = mtry_i,
+      ntree = ntree_i
+    )
+
+    pred_k <- predict(rf_k, calref[test_idx, ])
+    fold_err[k] <- mean(pred_k != calclass[test_idx])
+  }
+  
+  results$cv_error[i] <- mean(fold_err)
+  cat("Completed:", mtry_i, ntree_i, "error:", results$cv_error[i], "\n")
+}
+
+# Best parameter set
+best_params <- results[which.min(results$cv_error), ]
+best_params
+
+```
+
+
+```{r}
+set.seed(123)
+rfmodel <- randomForest(x = calref, y = calclass,  ntree = best_params$ntree,  mtry  = best_params$mtry,  importance = TRUE)
+```
+
+```{r}
+#classify scene
+rfmap <- predict(rosis, rfmodel)
+
+#plot results
+plot(rfmap, col = clgrad(9), legend = FALSE, axes = FALSE)
+add_legend("topleft", legend = class.names, pch = 22, pt.bg = cl, cex = 0.7)
+
+
+pred.val <- extract(rfmap, val, ID = FALSE)
+
+#confusion matrix
+cfm.rf <- table(val$class, t(pred.val))
+rownames(cfm.rf) <- colnames(cfm.rf) <- class.names
+cfm.rf
+
+#accuracy
+oac.rf <- round(sum(diag(cfm.rf)) / sum(cfm.rf), 3)
+oac.rf
+
+users.rf <- round(diag(cfm.rf) / apply(cfm.rf, 1, sum), 2)
+users.rf
+
+producers.rf <- round(diag(cfm.rf) / apply(cfm.rf, 2, sum), 2)
+producers.rf
+
+```
+**Q4.9 (2 pts): Compare the SVM results to the RF results. How do you judge the performance of the approaches?**  
+SVM  (94%) had a 3% higher OAC than the Random Forest Model (91.1%), therefore slightly outperforming Random Forest. Both models had no problems with correctly identifying the classes water and shadow. SVM had fewer missclassifications in the classes bitumen, brick, asphalt, tiles. SVM's user's accuracy was higher than RandomForest's in all classes other than (90% to 92%). For the producer's accuracy RandomForest was only better for soil (89% to 90%).
+The hardest classes for both models were bitumen and asphalt, but SVM handled both better.
+
+I went into this comparison with the foregone conclusion that SVM would outperform RandomForest. So the only small difference in OAC came as a surprise and showed me how important parameter tuning can be. 
+Eventhough a 3% performance difference might seem small in relative terms, when applied to the prediction of a scene with `ncell(rosis) = 532656` pixels, it will still have a huge impact increasing the number of missclassified pixels.   
+
+
+**Q4.10 (3 pts): Read the paper by De Boissieu et al. (2018). The authors claim in paragraph 3.2.3 that 'SVM can work with small training datasets (...) with classes having less than 50 samples.' Does this promise hold true? Take a random subsample of the Pavia data with approximately 30 calibration points per class and repeat the SVM modeling. How does the smaller sample size affect the model performance? Does the Hughes Phenomenonen (i.e., the curse of dimensionality) apply or are there signs of overfitting?**  
+
+
+lets start by creating the subset
+```{r}
+set.seed(123) 
+n_sub <- 30
+calref_sub <- NULL
+calclass_sub <- NULL
+
+for (cls in unique(calclass)) {
+  idx_cls <- which(calclass == cls)
+  idx_sub <- sample(idx_cls, n_sub) 
+  calref_sub <- rbind(calref_sub, calref[idx_sub, ])
+  calclass_sub <- c(calclass_sub, calclass[idx_sub])
+}
+
+calclass_sub <- as.factor(calclass_sub)
+
+```
+
+than I train the models
+```{r}
+svm_sub <- svm(
+  x = calref_sub,
+  y = calclass_sub,
+  type = "C-classification",
+  gamma = 2^-5,
+  cost = 2^7,
+  cross = 10
+)
+
+svm_sub$tot.accuracy
+```
+
+than I predict and validate
+```{r}
+map_sub <- predict(rosis, svm_sub)
+
+plot(map_sub, col = clgrad(9), legend = FALSE, axes = FALSE)
+add_legend("topleft", legend = class.names, pch = 22, pt.bg = cl, cex = 0.7)
+
+
+pred_val_sub <- extract(map_sub, val, ID = FALSE)
+
+cfm_sub <- table(val$class, t(pred_val_sub))
+rownames(cfm_sub) <- colnames(cfm_sub) <- class.names
+cfm_sub
+
+oac_sub <- round(sum(diag(cfm_sub)) / sum(cfm_sub), 3)
+oac_sub
+
+users_sub <- round(diag(cfm_sub) / apply(cfm_sub, 1, sum), 2)
+users_sub
+
+producers_sub <- round(diag(cfm_sub) / apply(cfm_sub, 2, sum), 2)
+producers_sub
+
+```
+
+```{r}
+users_sub - users.acc
+producers_sub - producers.acc
+```
+
+**Answer**  
+The SVM Model trained on a subset of n=30 per class achieved an impressive OAC of 92.7%, only 1.3% lower than that of the original data. In my particular case the smaller subset even resulted in a higher user's accuracy for the particular hard to classify classes asphalt and bitumen.
+It is therefore fair to say that the Model still performs well, despite a small decrease in OAC due to the smaller training sample. There is no strong evidence of the Hughes phenomenon in this case. . The slight drop in accuracy likely reflects reduced representativeness of the subsample rather than high dimensionality issues
+
+**Q4.11 Come up with one (or more) additional questions of your own that address(es) the paper and its methodology.**
+**Answer**  
+
+In the paper the authors chose the NDVI Threshold of 0.25 to masked out pixels that are to green.
+Is it always best practice to mask out vegetation with a hard threshold, or are there cases where masking might actually throw away useful information?
+

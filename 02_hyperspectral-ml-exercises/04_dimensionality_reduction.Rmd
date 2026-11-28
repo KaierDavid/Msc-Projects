@@ -1,0 +1,424 @@
+---
+title: "04_Dimensionality_Reduction_assignement"
+date: "2025-12-17"
+subtitle: "Student: David Saase"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+```
+
+
+## Loading Packages
+
+
+```{r}
+library(terra)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(scales)
+library(RSpectra)
+library(RANN)
+library ( dimRed)
+
+```
+
+
+## Checking the Data Quality
+
+```{r}
+wl  <- as.vector(t(read.table("data/hyperion.txt", header = FALSE)))
+im  <- rast("data/EO1H1510312010165110KF_L1T.tif")
+
+im <- crop(im, ext(335000, 340000, 4578700, 4583700))
+
+
+```
+
+#### **Q5.1 (2 pts) Plot the image as NIR/Red/Green false color composite. Which band combination is suitable for this purpose? Briefly describe the study area in terms of forest cover, water bodies, etc.**    
+
+**Answer**:  
+I chose the following bands:
+- NIR: Band 38 (803 nm)
+- Red: Band 21 (630 nm)
+- Green: Band 14 (559 nm)  
+
+The study area is in large parts covered by vegetation, which is shown in red in the False Color Composite. There is a big stream running down the image in dark blue and what appears to be a smaller stream in lighter blue. Some none or sparsley vegetated areas are visible in brown / greyish. The terrain is also visible.
+
+```{r}
+rgb_df <- as.data.frame(im[[c(38, 21, 14)]], xy = TRUE)
+colnames(rgb_df) <- c("x", "y", "nir", "red", "green")
+
+rgb_df <- rgb_df %>%
+  mutate(across(c(nir, red, green), rescale))
+
+ggplot(rgb_df, aes(x, y)) +
+  geom_raster(aes(fill = rgb(nir, red, green))) +
+  scale_fill_identity() +
+  coord_equal() +
+  theme_void() +
+  labs(title = "False Color Composite (NIR / Red / Green)")
+
+
+```
+
+to keep things short for the report i will just plot every tenth Band or PCA in the upcoming exercises. But i did plot and look at them all before.
+
+```{r}
+for (i in seq(1, nlyr(im), by = 10)) {
+
+  df <- as.data.frame(im[[i]], xy = TRUE)
+  colnames(df) <- c("x", "y", "value")
+
+  p <- ggplot(df, aes(x, y, fill = value)) +
+    geom_raster() +
+    scale_fill_gradient(low = "black", high = "white") +
+    coord_equal() +
+    theme_void() +
+    labs(title = paste(wl[i], "nm"))
+
+  print(p)
+  Sys.sleep(1)
+}
+
+
+```
+
+
+```{r}
+
+badbands <- c(1:7, 58:78, 121:127, 167:178, 224:242)
+
+im <- subset(im, subset = (1:242)[-badbands])
+wl <- wl[-badbands]
+
+```
+
+## Principal component analysis
+
+#### **Q5.2 (3 pts) The PCA can be used with and without scaling and centering the data. What is the difference between these two modes? How does this affect the influence that the individual bands get in the dimensionality reduction? **    
+
+**Answer**  
+**Centering** subtracts the mean of each band so that PCA describes variation around zero instead of absolute reflectance values. Without centering, the first components are mainly influenced by band means.
+
+**Scaling** divides each band by its standard deviation. Without scaling, bands with higher variance have a stronger influence on the PCA.
+
+PCA without scaling is dominated by high-variance bands, while PCA with scaling and centering gives all bands a similar influence.
+
+
+```{r}
+
+impix <- values(im)
+
+pca <- prcomp(impix, center = TRUE, scale. = TRUE)
+sdev <- pca$sdev
+
+```
+
+
+```{r}
+scree_df <- data.frame(
+  PC = 1:20,
+  SD = sdev[1:20]
+)
+
+ggplot(scree_df, aes(PC, SD)) +
+  geom_col(fill = "grey70") +
+  geom_hline(yintercept = 1, color = "red") +
+  theme_minimal() +
+  labs(x = "PC", y = "Standard Deviation", title = "PCA Scree Plot")
+
+
+```
+#### **Q5.3 (1 pt) Which PCs have an information load > 1SD?**  
+
+**Answer**: PCs 1 to 8 have a Standard Deviation >1
+```{r}
+loadings <- pca$rotation
+
+load_df <- as.data.frame(loadings[, 1:10])
+load_df$wavelength <- wl
+
+load_long <- pivot_longer(
+  load_df,
+  cols = starts_with("PC"),
+  names_to = "PC",
+  values_to = "loading"
+)
+
+ggplot(load_long, aes(wavelength, loading)) +
+  geom_line() +
+  facet_wrap(~PC, scales = "free_y", ncol = 5) +
+  theme_minimal() +
+  labs(x = "Wavelength (nm)", y = "Loading",
+       title = "PCA Loadings (PC 1–10)")
+
+
+```
+#### **Q5.4 (3 pts) Plot wavelength vectors against the loadings of PC 1-10 and assess their distribution. Which PCs show a clear pattern, which indicate noise?**  
+
+**Answer:** PC1 is very similar to a typical vegetation spectra. PC2, PC3 and PC4 also show distinct patterns.
+PC5 to PC9 also show patterns, but the spectras of the loadings are mostly dominated by one or more very high or low peaks. PC10 does not show much information at all and is clearly dominated by noise. Some Pcs, such as 3, 7 and 9 also a a rather shaky than smooth line, which could also indicate noise. 
+
+```{r}
+pcascores <- pca$x
+
+ndvi <- (impix[, 38] - impix[, 21]) /
+        (impix[, 38] + impix[, 21])
+
+pc_df <- as.data.frame(pcascores[, 1:3])
+colnames(pc_df) <- c("PC1", "PC2", "PC3")
+pc_df$ndvi <- ndvi
+
+
+```
+
+
+```{r}
+ggplot(pc_df, aes(PC1, PC2, color = ndvi)) +
+  geom_point(size = 0.4) +
+  scale_color_gradient(low = "#ac9d93", high = "#008000") +
+  theme_minimal() +
+  labs(title = "PC1 vs PC2")
+
+ggplot(pc_df, aes(PC1, PC3, color = ndvi)) +
+  geom_point(size = 0.4) +
+  scale_color_gradient(low = "#ac9d93", high = "#008000") +
+  theme_minimal() +
+  labs(title = "PC1 vs PC3")
+
+ggplot(pc_df, aes(PC2, PC3, color = ndvi)) +
+  geom_point(size = 0.4) +
+  scale_color_gradient(low = "#ac9d93", high = "#008000") +
+  theme_minimal() +
+  labs(title = "PC2 vs PC3")
+
+
+```
+#### **Q5.5 (1 pt) How are vegetated and non-vegetated pixels distributed on the PCs?**  
+
+**Answer**
+PC1 - PC2 Plot:  
+The distribution shows the typical triangle shape that is often present when plotting the first 2 PCs. There is one very dense corner in which the pixels with a high NDVI are present. Fanning out from this corner the NDVI values get lower and lower. Most likely the relation between the two other corners has at least some brightness information in it.
+
+PC1 - PC3 Plot:  
+Just as in the plot of the PC1 & PC2, the cluster of high NVI pixels is there. However the separation between high and low NVI pixels seems to be worse. Also there is now pattern reconizable along the PC3-axis
+
+PC2 - PC3 Plot:  
+The vegetation cluster is again present. low NDVI Pixels are spread out along a line from the lower left to the upper right corner, with the high NDVI Pixels being densley clusterd around the origin, but on the same line.
+
+
+```{r}
+pcaim <- im
+values(pcaim) <- pcascores
+
+pca_rgb <- as.data.frame(pcaim[[1:3]], xy = TRUE)
+colnames(pca_rgb) <- c("x", "y", "PC1", "PC2", "PC3")
+
+pca_rgb <- pca_rgb %>%
+  mutate(across(c(PC1, PC2, PC3), rescale))
+
+ggplot(pca_rgb, aes(x, y)) +
+  geom_raster(aes(fill = rgb(PC1, PC2, PC3))) +
+  scale_fill_identity() +
+  coord_equal() +
+  theme_void() +
+  labs(title = "PCA RGB Composite")
+
+
+```
+
+
+```{r}
+for (i in seq(1, nlyr(pcaim), by = 10)) {
+
+  df <- as.data.frame(pcaim[[i]], xy = TRUE)
+  colnames(df) <- c("x", "y", "value")
+
+  p <- ggplot(df, aes(x, y, fill = value)) +
+    geom_raster() +
+    scale_fill_gradient(low = "black", high = "white") +
+    coord_equal() +
+    theme_void() +
+    labs(title = paste("PC", i))
+
+  print(p)
+  Sys.sleep(1)
+}
+
+```
+
+## Minimum Noise Fractioning
+
+```{r}
+backrot <- function(sc, i) {
+  floor(apply(t(loadings[, 1:i]) * sc, 2, sum) *
+          pca$scale + pca$center)
+}
+
+mnfval <- t(apply(pcascores[, 1:4], 1, backrot, i = 4))
+
+
+```
+I decided to go with 4 PCs
+
+```{r}
+set.seed(123)
+idx <- sample(1:nrow(impix), 5)
+
+before <- data.frame(
+  wavelength = rep(wl, each = length(idx)),
+  value = as.vector(impix[idx, ]),
+  pixel = factor(rep(idx, times = length(wl))),
+  stage = "Before MNF"
+)
+
+after <- data.frame(
+  wavelength = rep(wl, each = length(idx)),
+  value = as.vector(mnfval[idx, ]),
+  pixel = factor(rep(idx, times = length(wl))),
+  stage = "After MNF"
+)
+
+spec_df <- bind_rows(before, after)
+
+for (p in idx) {
+
+  df_p <- spec_df %>% filter(pixel == p)
+
+  g <-  ggplot(df_p, aes(wavelength, value,
+                 color = stage,
+                 linetype = stage)) +
+  geom_line(linewidth = 0.8) +
+  theme_minimal() +
+  labs(
+      x = "Wavelength (nm)",
+      y = "Reflectance",
+      title = paste("Spectra Before and After MNF – Pixel", p),
+      color = "Stage", linetype = "Stage")
+
+
+  print(g)
+  
+    ggsave(
+    filename = paste0("spectra_pixel_", p, "_MNF.png"),
+    plot = g,
+    width = 8,
+    height = 5,
+    units = "in",
+    dpi = 300
+  )
+}
+
+
+
+
+```
+#### **Q5.6 (3 pts) Plot the spectra of a few random pixels before and after the MNF-transformation. Did the shape and magnitude of the spectra change? Add a plot of a few spectra before and after to your report.**
+
+**Answer:** The shape more or less stayed the same. Through visible inspection there are only small changes visible. Does mostly lay around the peaks of the spectra. Overall it seems the processed Spectra is a bit smoother. But for Pixel 25102 the magnitude of some peaks in the NIR region increased, which kind of makes the spectra more edgy.
+
+
+```{r}
+mnfim <- pcaim
+values(mnfim) <- mnfval
+
+for (i in seq(1, nlyr(mnfim), by = 10)) {
+
+  df <- as.data.frame(mnfim[[i]], xy = TRUE)
+  colnames(df) <- c("x", "y", "value")
+
+  p <- ggplot(df, aes(x, y, fill = value)) +
+    geom_raster() +
+    scale_fill_gradient(low = "black", high = "white") +
+    coord_equal() +
+    theme_void() +
+    labs(title = paste(wl[i], "nm"))
+
+  print(p)
+  Sys.sleep(1)
+}
+
+
+```
+#### **Q5.7 (1pt) Was the operation successful?**  
+
+**Answer**: Yes, there is a noticeable reduction in noise visible.
+
+
+## Isometric Feature Mapping
+
+```{r}
+imp <- dimRedData(impix)
+emb <- embed(imp, "Isomap", knn = 10, ndim = 3)
+ismscores <- emb@data@data
+
+iso_df <- as.data.frame(ismscores)
+colnames(iso_df) <- c("Iso1", "Iso2", "Iso3")
+iso_df$ndvi <- ndvi
+
+
+```
+
+
+```{r}
+ggplot(iso_df, aes(Iso1, Iso2, color = ndvi)) +
+  geom_point(size = 0.4) +
+  scale_color_gradient(low = "#ac9d93", high = "#008000") +
+  theme_minimal() +
+  labs(title = "ISOMAP 1 vs 2")
+
+ggplot(iso_df, aes(Iso1, Iso3, color = ndvi)) +
+  geom_point(size = 0.4) +
+  scale_color_gradient(low = "#ac9d93", high = "#008000") +
+  theme_minimal() +
+  labs(title = "ISOMAP 1 vs 3")
+
+ggplot(iso_df, aes(Iso2, Iso3, color = ndvi)) +
+  geom_point(size = 0.4) +
+  scale_color_gradient(low = "#ac9d93", high = "#008000") +
+  theme_minimal() +
+  labs(title = "ISOMAP 2 vs 3")
+
+
+```
+
+#### **Q5.8 (2 pt) Does the ISOMAP-distribution of vegetated and non-vegetated pixels differ from the PCA-distribution?**  
+
+**Answer**: the Iso1-Iso2 does actually look similar to the plot of the first two PCs. However it looks like high and low NDVI pixels are much more disentangled and further appart then in the PCA. This observation only holds true in the plots with Iso1. The Iso2-Iso3 plot clearly also shows some pattern, but it is hard to tell which.
+
+```{r}
+ismim <- subset(im, subset = 1:3)
+values(ismim) <- ismscores
+
+ism_rgb <- as.data.frame(ismim, xy = TRUE)
+colnames(ism_rgb) <- c("x", "y", "Iso1", "Iso2", "Iso3")
+
+ism_rgb <- ism_rgb %>%
+  mutate(across(c(Iso1, Iso2, Iso3), rescale))
+
+ggplot(ism_rgb, aes(x, y)) +
+  geom_raster(aes(fill = rgb(Iso1, Iso2, Iso3))) +
+  scale_fill_identity() +
+  coord_equal() +
+  theme_void() +
+  labs(title = "ISOMAP RGB Composite")
+
+
+```
+
+#### **Q5.9 (1 pt) Is ISOMAP successfully removing the noise from the image data?**  
+**Answer**: No Isomap does not take out noise. It is a nonlinear method to make the data smaller and show the structure, but it does not separate signal and noise. Noise in the hyperspectral data is still there. 
+However the RGB Isomap Composite does actually look a lot like the NIR/R/G False color composite from the beginning, and when comp
+
+
+#### **Q5.10 (3pts): Read the paper by Wang et al. and come up with one (or more) question(s) that address(es) the paper and its methodology**
+
+**My question:** The authors’ classifier gives every pixel a class just based on the highest probability, even when all the probabilities are quite low. In hyperspectral data, where noise and class overlap is common, how could this lack of any uncertainty threshold or “reject” option effect the reliability and usefulness of the results, especially when wrong classifications might have serious consequences? Also, what other strategies could be used to deal with low-confidence predictions, and how might these change how well the model works in practice?
+

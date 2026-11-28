@@ -1,0 +1,12 @@
+# data and large outputs are not part of this repository
+data/
+*.tif
+*.nc
+*.gpkg
+*.shp
+*.rds
+*.RData
+.Rhistory
+.ipynb_checkpoints/
+__pycache__/
+.vscode/

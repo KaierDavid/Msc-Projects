@@ -1,0 +1,32 @@
+name: sar_clusters_cpu
+channels:
+  - pytorch
+  - conda-forge
+  - defaults
+
+dependencies:
+  # Core
+  - python=3.10
+  - numpy
+  - pandas
+  - matplotlib
+  - scikit-learn
+  - rasterio
+
+  # PyTorch (CPU stable on Windows)
+  - pytorch
+  - torchvision
+  - torchaudio
+  - cpuonly
+
+  # Notebook support
+  - jupyterlab
+  - notebook
+  - ipykernel
+
+  # Utilities
+  - pip
+
+  # Pip-only packages
+  - pip:
+      - minisom

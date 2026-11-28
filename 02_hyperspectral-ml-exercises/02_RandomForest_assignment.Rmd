@@ -1,0 +1,298 @@
+---
+title: "02 RandomForest Training"
+date: "2025-11-27"
+subtitle: "Student: David Saase"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+#### **Q3.1 (2 pts) Consider the possible effects of the clustered sampling design on model calibration and validation. What are possible effects on the model transferability and general applicability, if the training data are sampled in a clustered distribution? Will the validation results be rather overor underoptimistic when the validation points are sampled from the same polygon? Provide a brief assessment in 23 sentences for each question**  
+
+**Answer**:  
+
+Model Transferability and General Applicability  
+If the model is only trained on one sampled cluster, it will know the local spectral fingerprint of the classified feature very well. However, the model will probably struggle with transferring this to the rest of the area, as the one cluster that was sampled probably does not represent the total spectral variability that is contained in the class across the entire study area. Classifying pixels outside the clusters the model was trained on should lead to a higher classification error than what we would get with randomly sampled ground truth points 
+
+Validation results for points from same polygon:  
+If both training and validation points stem from the same cluster, the model will be overoptimistic. This is because the datasets are spatially autocorrelated and therefore very similar. The result will be a higher accuracy than what we would get when trying to classify spatially and spectrally independent pixels
+
+
+
+## Loading the data
+
+Setting up the Workspace
+```{r }
+# setwd("~/Studium/Master/03_Semester/Hyperspectral/Exercise/02")  # run scripts from the project folder instead
+
+#loading all neccesary packages
+library(terra)
+library(signal)
+library(randomForest)
+image <- rast("data/aviris_ksc")
+```
+
+RGB and False color composite plots
+```{r }
+plotRGB(image, 25,15,5, stretch ="lin") #RGB
+plotRGB(image, 40,25,15, stretch = "lin") # NIR/R/G
+```
+
+Next reading in the Wavekength information
+```{r }
+wl <- read.table("data/aviris_ksc_bands.txt", header=T, sep="", dec=".") [,2]
+names(image) <- paste0("nm", round (wl, 0)) # label bands with wavelength
+```
+
+
+
+next up reading training and validation data in
+```{r }
+cal.gt <- vect("data/aviris_ksc_gt_calpoints.shp")
+val.gt <- vect("data/aviris_ksc_gt_valpoints.shp")
+
+#extractclass membership
+cal.class <- as.factor(cal.gt$DN)
+val.class <- as.factor(val.gt$DN)
+```
+
+
+
+
+
+
+
+Images with ground truth data
+```{r }
+plotRGB(image, 25,15,5, stretch ="lin") #RGB
+cl <- c('#AA0000', '#00FF00', '#FFa500', '#FFD700', '#000000', '#FFFF00','#006400', '#6B8E23', '#D2B48C', '#8FBC8F','#BEBEBE', '#8B5A2B','#0000FF')
+points(cal.gt, pch = 19, cex = 0.2, col = rep(cl, each=50))
+
+
+```
+
+Setting up class names and plotting with legend
+```{r }
+#define class names
+class.names <- c("Scrub (1)", "Willow swamp (2)", "Cabbage palm hammock (3)", "Cabbage palm/oak hammock (4)", "Slash pine (5)", "Oak/broadleaf hammock (6)", "Hardwood swamp (7)", "Graminoid marsh (8)", "Spartina marsh (9)", "Cattail marsh (10)", "Salt marsh (11)", "Mudflats (12)", "Water (13)")
+
+#plot again
+plotRGB(image, 25,15,5, stretch ="lin") #RGB
+cl <- c('#AA0000', '#00FF00', '#FFa500', '#FFD700', '#000000', '#FFFF00','#006400', '#6B8E23', '#D2B48C', '#8FBC8F','#BEBEBE', '#8B5A2B','#0000FF')
+points(cal.gt, pch = 19, cex = 0.2, col = rep(cl, each=50))
+add_legend("topleft", legend = class.names, pch=19, cex=0.7, col=unique(cl),
+ncol=3)
+```
+
+#### **Q3.2 (1 pt) Which areas of the image are covered by the ground truth and which are underrepresented or not covered at all?**  
+Answer:  
+
+There are no ground truth points on the built up wetstern side of the Indian river. Therefore there is no information about **build up urban areas**, **man-made parks** and the **farm-fields** at the outscourts of the city. Also there are no training points on the river islands, and only a view on the river banks.
+
+
+
+extracting reflectynce values& removing noisy bands
+```{r }
+crs(image) <- crs(cal.gt)
+cal.ref <- extract(image, cal.gt, ID=FALSE)
+
+cal.ref[cal.ref>65530] <- NA
+missing <- is.na(apply (cal.ref, 2, sum))
+cal.ref <- cal.ref[,!missing]
+wl <- wl[!missing] ## and likewise from the wavelength vector
+```
+
+##Spectral library  
+building a spectral library
+```{r }
+speclib <- list(cal.ref, wl)
+
+```
+
+set up function to plot mean and sd of the spectra
+```{r }
+plotspecs <- function(spectra, wl, class.name) {
+  m <- apply(spectra, 2, mean)
+  s <- apply(spectra, 2, sd)
+
+  plot(
+    wl, m,
+    main = class.name, ylim = c(0, 450),
+    ylab = "Reflectance (%*100)",
+    xlab = "Wavelength / nm",
+    lwd = 2, type = "o", pch = 19, cex = 0.5
+  )
+
+  polygon(
+    c(wl, wl[length(wl):1]),
+    c(m + s, (m - s)[length(wl):1]),
+    density = 30, angle = 45
+  )
+}
+```
+
+looping to plot the spectras for each class
+```{r }
+for (i in 1:13) {
+  plotspecs (speclib [[1]] [((i*50)-49):(i*50),], speclib [[2]] , class.names[i])
+  Sys.sleep(3)
+}
+```
+
+#### **Q3.3 (2 pts) Try to remember what you have learned about spectra in the last sessions. Do the spectra of the classes meet your expectation (e.g., do the spectra of a class representing a vegetation type look like a vegetation spectrum)? Which classes are spectrally heterogeneous (i.e., the spectra vary in shape and magnitude) and which are homogeneous? With a little experience, this information enables a rough estimation which classes can be mapped accurately and which not.**  
+Answer:  
+Clases that are made up of pixels with rathere complete canopy cover are homogeneous. This is especially true for the classes with a dry location where only little spectral mixing of water and vegetation featuresd is taking place. In these classes spectral variability is mostly taking place in the NIR-region, which is related to the cell structure of plants.  
+On the other hand the swampy classes that are dominated by grass and typha instead of trees, show a mixed spectra of water and vegetation, as more light is reflected of of water instead of a dense canopy. The plots of these classes also show a visible standard deviation throughout the entire spectrum.
+
+
+#### **Q3.4 (2 pts) The inital removal of bands did not eliminate all noise in the spectra. Apply the Savitzky-Golay filter on the spectra (without using derivatives, you decide which polynom and window size is suitable) and store the result as object 'cal.ref.smooth' for further analysis. Please provide the code that you have used for this operation.**
+
+```{r }
+poly.order <- 3
+window.size <- 13
+
+cal.ref.smooth <- apply(cal.ref,
+                        2, 
+                        function(x) sgolayfilt(x, p=poly.order, n=window.size)
+)
+```
+
+## Random Forest Classification
+
+implementing randomforest model
+```{r }
+rfmod <- randomForest(cal.ref, cal.class, importance=T)
+
+rfmod
+
+plot(rfmod)
+```
+
+#### **Q3.5 (2 pts) Build a second Random Forest model (rfmod2) using the smoothed reflectance data. Compare the results in terms of overall and class specific errors as well as in the stability of the errors to the first model. Does the smoothing improve the model performance?**
+
+modell with the smoothed data
+```{r }
+rfmod2 <- randomForest(
+  cal.ref.smooth,
+  cal.class,
+  importance = TRUE
+)
+
+
+plot(rfmod2)
+       
+```
+
+The smooth data reaches an error of below 0.1 for all but 1 class. The orifginal modell only reaches this error for some classes. In general the smoothed model also tends to get stable faster for most classes  
+
+
+
+predict model on image
+```{r }
+map <- predict(image, rfmod)
+```
+  
+  
+create a classified plot
+```{r }
+cl2 <- colorRampPalette(cl)
+
+plot(map, col = cl2(13), legend = FALSE)
+
+add_legend("topleft",legend=class.names,pch=19,cex=0.7,col=unique(cl),ncol=3)
+```
+
+
+#### **To which class has the builtup area in Titusville been assigned? Can you imagine why the builtup area has been assigned to this particular class?**  
+The builtup area was assigned to the **Salt Marsh** class. This class lacks the strong features of healthy vegetation. It also has a high variability, is heterogeneous, which might be why it was the best choice for spectral features unseen during training.
+
+##Accuracy Assesment
+
+```{r }
+cfm <- table(
+  t(extract(map, val.gt, ID = FALSE)),
+  val.class
+)
+
+cfm <- cfm[match(colnames(cfm), rownames(cfm)), ] ## reorder columns to numerical order
+
+cfm
+```
+
+```{r }
+oac <- round(sum(diag(cfm)) / sum(cfm), 3)
+oac
+```
+#### **Q3.7 (1 pt) How large is thus the overall error of the classification? Is this error in line with the OOB-error that is given when you call rfmod (or rfmod2)?**  
+
+Answer:  
+Lets calculate the over all error and print the 
+```{r }
+1 - oac
+```
+
+```{r }
+print(rfmod)
+print(rfmod2)
+
+```
+The error alligns quite well with the OOB-error fromthe unsmoothed data. The smooth data has a much lower OOB-error of `3.85%` 
+
+```{r }
+users.acc <- round(diag(cfm) / apply(cfm, 1, sum), 2)
+names(users.acc) <- class.names
+users.acc
+
+```
+
+```{r }
+producers.acc <- round(diag(cfm) / apply(cfm, 2, sum), 2)
+names(producers.acc) <- class.names
+producers.acc
+```
+#### **Q3.8 (1 pt) Which classes show the lowest user's and producer's accuracy and feature thus the largest error?**  
+
+Answer:  
+**user's accuracy**: Cabbage palm/oak hammock, 0.67
+**producer's accuracy**: Oak/broadleaf hammock, 0.64
+
+##Importance of spectral bands for the classification
+```{r }
+imp <- as.data.frame(rfmod$importance)
+
+plot(
+  wl, imp$MeanDecreaseAccuracy,
+  type = "h",
+  xlab = "Wavelength / nm",
+  ylab = "Mean Decrease in Accuracy"
+)
+
+plot(
+  wl, imp$MeanDecreaseGini,
+  type = "h",
+  xlab = "Wavelength / nm",
+  ylab = "Mean Decrease Gini"
+)
+
+varImpPlot(rfmod)
+
+```
+
+
+
+
+#### **Q3.9 (3 pts) Which spectral bands/wavelengths contribute most to the classification? Where do the two metrics agree in their importance assessment, where do they differ? Can you give an explanation for their importance?**
+
+The majority of the more important bands for the classification are part of either the VIS (400 - 700 nm) or the NIR (700 - 1400 nm), rather than the SWIR part of the electro magnetic spectrum. All classes in the classification - except water - are vegetated classes. In vegetation spectra the the VIS range contains information about leaf pigments and chlorophyll absorption, the NIR range information about the cell structure. The to areas are connected via the red edge from roughly ~680 to ~750 nm. This area is especially important in both metrics, as it helps to distinguish between the classes with a typical vegetation spectra (classes 1-7) and those with no pronounced red edge (classes 8 - 13). 
+One thing that caught my eye is the high importance of the 422 nm band in both metrics. This is the first band in the data set. While this is close to the Soret Band, the region of most intense chlorophyll absorption, my guess is that the reason for its importance is more likely technical/algorithmal. Maybe because it is the first band it is also used for the first decision. The mean spectras of the spectras also all appear to have a slight peak at this end of the spectrum. So maybe it is a sensor problem. 
+
+
+#### **Q3.10**  
+My question for the discussion was:
+Would it be feasible to transfer the study design from airborne data to coarser, spaceborne data sets? This would reduce costs and make it possible to classify vegetation on larger areas? Could it be possible to overcome the problem of  much higher pixel sizes? Satellite data would also over the chance to detect phenological changes over the growing season which might help to offset the disadvantage of  worse spatial resolutio
+
