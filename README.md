@@ -1,11 +1,8 @@
 # Earth System Data Science & Remote Sensing – Project Portfolio
 
-**David Saase** · M.Sc. Earth System Data Science and Remote Sensing, Leipzig University
+**David Saase**  M.Sc. Earth System Data Science and Remote Sensing, University Leipzig 
 
-A selection of coursework projects from my Master's programme, covering SAR and
-optical/hyperspectral remote sensing, machine learning on Earth observation data,
-hydrological modelling and terrestrial biosphere modelling. Projects are listed in
-the order I completed them.
+A selection of coursework projects from my Master's programme
 
 | # | Project | Semester | Topics | Content |
 |---|---------|----------|--------|---------|
@@ -16,20 +13,5 @@ the order I completed them.
 | 05 | [Warming effects in a boreal forest – QUINCY modelling study](05_quincy-boreal-forest-warming/) | 4th (SoSe 2026) | Terrestrial biosphere modelling, phenology, GPP/NPP, warming scenarios | Report (PDF) |
 | 06 | [Hydrological modelling of the Sieg catchment](06_hydrological-modelling-sieg/) | 4th (SoSe 2026) | HBV, GR4J, Sacramento, SCE-UA calibration, climate counterfactuals | R, report (PDF) |
 
-## Ongoing: Master's thesis
 
-*Fire in a warming world: burned area projections with ICON-SPITFIRE and ISIMIP3b forcing.*
-I am implementing and running a SPITFIRE-type fire model within the ICON Earth
-system model on the DKRZ supercomputer Levante to project burned area under
-future climate scenarios. Code will be added once it is in a shareable state.
 
-## Notes
-
-- Group projects: 01 with Anna Schackow and Linus Zander, 03 and 04 with Max Werner,
-  06 with Lisa-Marleen Urschel.
-- Final reports are included as PDFs where a report was submitted.
-- Input data (Sentinel-1 composites, DWD HYRAS grids, LUCAS soil spectra, land-cover
-  maps) are not included because of their size and licensing. Each project README
-  lists the data sources.
-- Hardcoded working directories have been commented out; run scripts from the
-  respective project folder.
